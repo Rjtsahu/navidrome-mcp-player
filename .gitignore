@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+dist/
+build/
+
+# Environment & logs
+.env
+*.log
+
+# Testing & linters
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Runtime sockets & OS/IDE files
+*.sock
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*.swo

@@ -1,0 +1,78 @@
+"""Unit tests for MpvPlayer queue and state management."""
+
+from __future__ import annotations
+
+import pytest
+
+from navidrome_mcp.navidrome import Track
+from navidrome_mcp.player import MpvPlayer
+
+
+class FakeProcess:
+    returncode = None
+
+    async def wait(self) -> int:
+        return 0
+
+    def kill(self) -> None:
+        self.returncode = -9
+
+
+@pytest.mark.asyncio
+async def test_player_queue_and_controls(monkeypatch: pytest.MonkeyPatch) -> None:
+    commands: list[list] = []
+
+    player = MpvPlayer(
+        mpv_path="mpv",
+        initial_volume=70,
+        stream_url_builder=lambda song_id: f"https://music.local/rest/stream?id={song_id}",
+    )
+    player._process = FakeProcess()  # type: ignore[assignment]
+
+    async def fake_ensure_running() -> None:
+        return None
+
+    async def fake_send_ipc(cmd: list):
+        commands.append(cmd)
+        if cmd[0] == "get_property" and cmd[1] == "time-pos":
+            return 12.5
+        if cmd[0] == "get_property" and cmd[1] == "duration":
+            return 252.0
+        return None
+
+    monkeypatch.setattr(player, "ensure_running", fake_ensure_running)
+    monkeypatch.setattr(player, "_send_ipc", fake_send_ipc)
+
+    tracks = [
+        Track(id="1", title="Dhaaga", artist="Niladri Kumar", duration=252),
+        Track(id="2", title="Khudi", artist="The Local Train", duration=240),
+    ]
+
+    started = await player.play_tracks(tracks)
+    assert started is not None
+    assert started.title == "Dhaaga"
+    assert commands[0] == ["loadfile", "https://music.local/rest/stream?id=1", "replace"]
+
+    status = await player.get_status()
+    assert status.state == "playing"
+    assert status.position_sec == 12.5
+    assert len(status.queue) == 2
+
+    state = await player.pause_resume()
+    assert state == "paused"
+
+    nxt = await player.next_track()
+    assert nxt is not None
+    assert nxt.id == "2"
+
+    prev = await player.previous_track()
+    assert prev is not None
+    assert prev.id == "1"
+
+    vol = await player.set_volume(95)
+    assert vol == 95
+
+    await player.stop()
+    status_after = await player.get_status()
+    assert status_after.state == "stopped"
+    assert status_after.queue == []

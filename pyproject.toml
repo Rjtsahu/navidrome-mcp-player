@@ -1,0 +1,54 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "navidrome-mcp-player"
+version = "0.1.0"
+description = "Cross-platform MCP server and lightweight Web UI to control Navidrome playback locally via mpv"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+authors = [{ name = "Rajat Sahu" }]
+keywords = ["navidrome", "subsonic", "mcp", "model-context-protocol", "mpv", "music-player", "fastapi"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Framework :: FastAPI",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Multimedia :: Sound/Audio :: Players",
+]
+dependencies = [
+    "mcp>=2.0.0",
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "httpx>=0.27.0",
+    "pydantic>=2.9.0",
+    "pydantic-settings>=2.6.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+]
+
+[project.scripts]
+navidrome-mcp = "navidrome_mcp.web:main"
+
+[project.urls]
+Homepage = "https://github.com/Rjtsahu/navidrome-mcp-player"
+Repository = "https://github.com/Rjtsahu/navidrome-mcp-player"
+Issues = "https://github.com/Rjtsahu/navidrome-mcp-player/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/navidrome_mcp"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
