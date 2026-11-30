@@ -112,6 +112,7 @@ def create_app(
         stream_url_builder=navidrome.build_stream_url,
         on_track_start=_on_track_start,
         on_track_finish=_on_track_finish,
+        state_file=cfg.state_file or None,
     )
 
     ctx = AppContext(navidrome=navidrome, player=player, runtime_settings=runtime_settings)

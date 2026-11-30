@@ -28,6 +28,10 @@ class Settings(BaseSettings):
     port: int = Field(default=8765, ge=1, le=65535, description="Server port")
 
     mpv_path: str = Field(default="mpv", description="mpv executable name or path")
+    state_file: str = Field(
+        default="state.json",
+        description="Path to persist queue and track state across restarts (empty to disable)",
+    )
     default_volume: int = Field(default=80, ge=0, le=100)
     auto_scrobble: bool = Field(default=True)
     search_limit: int = Field(default=5, ge=1, le=25)

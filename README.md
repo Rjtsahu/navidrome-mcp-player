@@ -85,6 +85,7 @@ All settings are loaded from environment variables or `.env`:
 | `HOST` | `127.0.0.1` | Bind address (`127.0.0.1` for local, or Tailscale/LAN IP) |
 | `PORT` | `8765` | HTTP server port (`1`–`65535`) |
 | `MPV_PATH` | `mpv` | Executable name or full path to `mpv` |
+| `STATE_FILE` | `state.json` | File path to persist queue, track, position, volume & repeat mode across restarts (empty to disable) |
 | `DEFAULT_VOLUME` | `80` | Initial player volume (`0`–`100`) |
 | `AUTO_SCROBBLE` | `true` | Scrobble finished tracks to Navidrome |
 | `SEARCH_LIMIT` | `5` | Max search results returned (`1`–`25`) |

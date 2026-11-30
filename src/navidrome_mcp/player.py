@@ -53,12 +53,14 @@ class MpvPlayer:
         stream_url_builder: Callable[[str], str] | None = None,
         on_track_start: Callable[[Track], Awaitable[None]] | None = None,
         on_track_finish: Callable[[Track], Awaitable[None]] | None = None,
+        state_file: str | Path | None = None,
     ) -> None:
         self._mpv_path = mpv_path
         self._volume = max(0, min(100, initial_volume))
         self._stream_url_builder = stream_url_builder
         self._on_track_start = on_track_start
         self._on_track_finish = on_track_finish
+        self._state_file = Path(state_file) if state_file else None
 
         self._ipc_path = default_ipc_path()
         self._process: asyncio.subprocess.Process | None = None
@@ -70,6 +72,64 @@ class MpvPlayer:
         self._state: str = "stopped"
         self._manual_stop: bool = False
         self._repeat_mode: str = "off"
+        self._saved_position_sec: float = 0.0
+
+        if self._state_file:
+            self._load_state()
+
+    def _load_state(self) -> None:
+        """Restore queue and playback metadata from disk in paused state."""
+        if not self._state_file or not self._state_file.exists():
+            return
+        try:
+            raw = json.loads(self._state_file.read_text(encoding="utf-8"))
+            tracks = [Track.model_validate(item) for item in raw.get("queue", [])]
+            idx = int(raw.get("queue_index", -1))
+            vol = int(raw.get("volume", self._volume))
+            repeat = str(raw.get("repeat_mode", "off"))
+            pos = max(0.0, float(raw.get("position_sec", 0.0)))
+        except Exception as exc:
+            logger.warning("Failed to load player state from %s: %s", self._state_file, exc)
+            return
+
+        self._volume = max(0, min(100, vol))
+        self._repeat_mode = repeat if repeat in ("off", "one", "all") else "off"
+        if tracks and 0 <= idx < len(tracks):
+            self._queue = tracks
+            self._queue_index = idx
+            self._saved_position_sec = pos
+            self._state = "paused"
+            logger.info("Restored %d track(s) from %s (paused at %.1fs)", len(tracks), self._state_file, pos)
+
+    def _save_state(self, position_sec: float | None = None) -> None:
+        """Atomically persist current queue, index, volume, repeat mode, and position."""
+        if not self._state_file:
+            return
+        pos = self._saved_position_sec if position_sec is None else max(0.0, float(position_sec))
+        self._saved_position_sec = pos
+        payload = {
+            "queue": [t.model_dump() for t in self._queue],
+            "queue_index": self._queue_index,
+            "position_sec": round(pos, 1),
+            "volume": self._volume,
+            "repeat_mode": self._repeat_mode,
+        }
+        try:
+            self._state_file.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_path = tempfile.mkstemp(
+                prefix=f".{self._state_file.name}.",
+                dir=str(self._state_file.parent),
+            )
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    json.dump(payload, fh)
+                os.replace(tmp_path, self._state_file)
+            except Exception:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp_path)
+                raise
+        except Exception as exc:
+            logger.warning("Failed to save player state to %s: %s", self._state_file, exc)
 
     @property
     def ipc_path(self) -> str:
@@ -165,9 +225,10 @@ class MpvPlayer:
                         raise RuntimeError(f"mpv IPC error: {msg['error']}")
                     return msg.get("data")
 
-    async def _play_current_index(self) -> Track | None:
+    async def _play_current_index(self, start_position: float = 0.0) -> Track | None:
         if not (0 <= self._queue_index < len(self._queue)):
             self._state = "stopped"
+            self._save_state(0.0)
             return None
         if self._stream_url_builder is None:
             raise RuntimeError("stream_url_builder is not configured")
@@ -177,9 +238,16 @@ class MpvPlayer:
 
         await self.ensure_running()
         self._manual_stop = False
+        if start_position > 0:
+            with contextlib.suppress(Exception):
+                await self._send_ipc(["set_property", "start", start_position])
         await self._send_ipc(["loadfile", stream_url, "replace"])
+        if start_position > 0:
+            with contextlib.suppress(Exception):
+                await self._send_ipc(["set_property", "start", "none"])
         await self._send_ipc(["set_property", "pause", False])
         self._state = "playing"
+        self._save_state(start_position)
         if self._on_track_start:
             with contextlib.suppress(Exception):
                 await self._on_track_start(track)
@@ -211,6 +279,7 @@ class MpvPlayer:
                 self._queue[insert_at:insert_at] = list(tracks)
             else:
                 self._queue.extend(tracks)
+            self._save_state()
             return tracks[0]
 
     async def jump_to(self, index: int) -> Track | None:
@@ -230,9 +299,11 @@ class MpvPlayer:
             if not self._queue:
                 await self._stop_playback_locked()
                 self._queue_index = -1
+                self._save_state(0.0)
                 return removed
             if index < self._queue_index:
                 self._queue_index -= 1
+                self._save_state()
             elif index == self._queue_index:
                 if self._queue_index >= len(self._queue):
                     if self._repeat_mode == "all":
@@ -241,8 +312,11 @@ class MpvPlayer:
                     else:
                         await self._stop_playback_locked()
                         self._queue_index = -1
+                        self._save_state(0.0)
                 else:
                     await self._play_current_index()
+            else:
+                self._save_state()
             return removed
 
     async def clear_upcoming(self) -> int:
@@ -252,6 +326,7 @@ class MpvPlayer:
                 return 0
             removed_count = len(self._queue) - (self._queue_index + 1)
             self._queue = self._queue[: self._queue_index + 1]
+            self._save_state()
             return max(0, removed_count)
 
     async def shuffle_upcoming(self) -> int:
@@ -263,6 +338,7 @@ class MpvPlayer:
             tail = self._queue[start:]
             random.shuffle(tail)
             self._queue[start:] = tail
+            self._save_state()
             return len(tail)
 
     async def set_repeat_mode(self, mode: str) -> str:
@@ -272,6 +348,7 @@ class MpvPlayer:
             raise ValueError("Repeat mode must be 'off', 'one', or 'all'")
         async with self._lock:
             self._repeat_mode = normalized
+            self._save_state()
             return self._repeat_mode
 
     async def _stop_playback_locked(self) -> None:
@@ -286,9 +363,18 @@ class MpvPlayer:
         async with self._lock:
             if self._state == "stopped" or self._queue_index < 0:
                 return "stopped"
+            if self._state == "paused" and (self._process is None or self._process.returncode is not None):
+                started = await self._play_current_index(start_position=self._saved_position_sec)
+                return "playing" if started else "stopped"
             paused = self._state == "playing"
             await self._send_ipc(["set_property", "pause", paused])
             self._state = "paused" if paused else "playing"
+            if paused and self._process is not None and self._process.returncode is None:
+                with contextlib.suppress(Exception):
+                    raw_pos = await self._send_ipc(["get_property", "time-pos"])
+                    if raw_pos is not None:
+                        self._saved_position_sec = max(0.0, float(raw_pos))
+            self._save_state()
             return self._state
 
     async def stop(self) -> None:
@@ -297,6 +383,7 @@ class MpvPlayer:
             await self._stop_playback_locked()
             self._queue = []
             self._queue_index = -1
+            self._save_state(0.0)
 
     async def next_track(self, *, auto_advance: bool = False) -> Track | None:
         """Advance to the next track in the queue, respecting repeat mode."""
@@ -310,6 +397,7 @@ class MpvPlayer:
                 self._queue_index = 0
                 return await self._play_current_index()
             await self._stop_playback_locked()
+            self._save_state(0.0)
             return None
 
     async def previous_track(self) -> Track | None:
@@ -330,12 +418,13 @@ class MpvPlayer:
             if self._process is not None and self._process.returncode is None:
                 with contextlib.suppress(Exception):
                     await self._send_ipc(["set_property", "volume", clamped])
+            self._save_state()
             return self._volume
 
     async def get_status(self) -> PlayerStatus:
         """Return current playback state, track, queue, and position."""
         current = self._queue[self._queue_index] if 0 <= self._queue_index < len(self._queue) else None
-        pos = 0.0
+        pos = self._saved_position_sec if (current and self._state == "paused") else 0.0
         dur = float(current.duration) if current else 0.0
 
         if self._state in ("playing", "paused") and self._process and self._process.returncode is None:
@@ -343,6 +432,7 @@ class MpvPlayer:
                 raw_pos = await self._send_ipc(["get_property", "time-pos"])
                 if raw_pos is not None:
                     pos = float(raw_pos)
+                    self._saved_position_sec = max(0.0, pos)
             with contextlib.suppress(Exception):
                 raw_dur = await self._send_ipc(["get_property", "duration"])
                 if raw_dur is not None:
@@ -360,9 +450,11 @@ class MpvPlayer:
         )
 
     async def _watch_playback(self) -> None:
-        """Poll mpv idle state to auto-advance queue and trigger scrobbling."""
+        """Poll mpv idle state to auto-advance queue, persist position, and scrobble."""
+        ticks = 0
         while True:
             await asyncio.sleep(1.0)
+            ticks += 1
             if self._state != "playing" or self._manual_stop:
                 continue
             if self._process is None or self._process.returncode is not None:
@@ -382,15 +474,25 @@ class MpvPlayer:
                     with contextlib.suppress(Exception):
                         await self._on_track_finish(finished_track)
                 await self.next_track(auto_advance=True)
+            elif ticks % 5 == 0:
+                with contextlib.suppress(Exception):
+                    raw_pos = await self._send_ipc(["get_property", "time-pos"])
+                    if raw_pos is not None:
+                        self._save_state(float(raw_pos))
 
     async def shutdown(self) -> None:
-        """Terminate mpv subprocess and cleanup IPC socket."""
+        """Persist state, terminate mpv subprocess, and cleanup IPC socket."""
         if self._watcher_task and not self._watcher_task.done():
             self._watcher_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._watcher_task
 
         if self._process is not None and self._process.returncode is None:
+            if self._state in ("playing", "paused") and 0 <= self._queue_index < len(self._queue):
+                with contextlib.suppress(Exception):
+                    raw_pos = await self._send_ipc(["get_property", "time-pos"])
+                    if raw_pos is not None:
+                        self._saved_position_sec = max(0.0, float(raw_pos))
             with contextlib.suppress(Exception):
                 await self._send_ipc(["quit"])
             try:
@@ -398,5 +500,6 @@ class MpvPlayer:
             except asyncio.TimeoutError:
                 self._process.kill()
 
+        self._save_state()
         if sys.platform != "win32":
             Path(self._ipc_path).unlink(missing_ok=True)
