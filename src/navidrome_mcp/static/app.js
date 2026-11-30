@@ -13,6 +13,9 @@ const trackMeta = document.getElementById("track-meta");
 const trackTime = document.getElementById("track-time");
 const volumeSlider = document.getElementById("volume-slider");
 const volumeValue = document.getElementById("volume-value");
+const repeatBtn = document.getElementById("repeat-btn");
+const lyricsBox = document.getElementById("lyrics-box");
+const actionStatus = document.getElementById("action-status");
 
 const searchForm = document.getElementById("search-form");
 const searchInput = document.getElementById("search-input");
@@ -28,6 +31,17 @@ const settingQueueMatches = document.getElementById("setting-queue-matches");
 const settingsStatus = document.getElementById("settings-status");
 
 let pollTimer = null;
+let currentRepeatMode = "off";
+
+function setActionStatus(message) {
+  if (!message) {
+    actionStatus.classList.add("hidden");
+    actionStatus.textContent = "";
+    return;
+  }
+  actionStatus.textContent = message;
+  actionStatus.classList.remove("hidden");
+}
 
 function formatTime(seconds) {
   const s = Math.max(0, Math.floor(Number(seconds) || 0));
@@ -87,13 +101,48 @@ function renderStatus(status) {
     volumeSlider.value = String(status.volume ?? 80);
     volumeValue.textContent = String(status.volume ?? 80);
   }
+  currentRepeatMode = status.repeat_mode || "off";
+  repeatBtn.textContent = `Repeat: ${currentRepeatMode}`;
 
   const items = (status.queue || []).map((track, idx) => {
     const li = document.createElement("li");
     li.className = idx === status.queue_index ? "list-item active" : "list-item";
+
     const label = document.createElement("span");
-    label.textContent = `${track.title} — ${track.artist}`;
+    label.className = "queue-label";
+    label.textContent = `${idx + 1}. ${track.title} — ${track.artist}`;
+    label.title = "Click to jump to this track";
+    label.addEventListener("click", async () => {
+      try {
+        await apiFetch("/api/queue/jump", {
+          method: "POST",
+          body: JSON.stringify({ index: idx }),
+        });
+        await refreshStatus();
+      } catch (err) {
+        setActionStatus(err.message);
+      }
+    });
+
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "btn btn-secondary btn-sm";
+    removeBtn.textContent = "×";
+    removeBtn.title = "Remove from queue";
+    removeBtn.addEventListener("click", async () => {
+      try {
+        await apiFetch("/api/queue/remove", {
+          method: "POST",
+          body: JSON.stringify({ index: idx }),
+        });
+        await refreshStatus();
+      } catch (err) {
+        setActionStatus(err.message);
+      }
+    });
+
     li.appendChild(label);
+    li.appendChild(removeBtn);
     return li;
   });
   if (items.length === 0) {
@@ -204,6 +253,105 @@ document.getElementById("next-btn").addEventListener("click", async () => {
   await refreshStatus();
 });
 
+repeatBtn.addEventListener("click", async () => {
+  const order = ["off", "all", "one"];
+  const nextMode = order[(order.indexOf(currentRepeatMode) + 1) % order.length];
+  try {
+    await apiFetch("/api/repeat", {
+      method: "POST",
+      body: JSON.stringify({ mode: nextMode }),
+    });
+    await refreshStatus();
+  } catch (err) {
+    setActionStatus(err.message);
+  }
+});
+
+document.getElementById("star-btn").addEventListener("click", async () => {
+  try {
+    const res = await apiFetch("/api/star", {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    setActionStatus(res.starred ? "Starred current track." : "Unstarred track.");
+  } catch (err) {
+    setActionStatus(err.message);
+  }
+});
+
+document.getElementById("similar-btn").addEventListener("click", async () => {
+  try {
+    const res = await apiFetch("/api/play-similar", {
+      method: "POST",
+      body: JSON.stringify({ count: 10 }),
+    });
+    setActionStatus(`Loaded ${res.count} similar songs.`);
+    await refreshStatus();
+  } catch (err) {
+    setActionStatus(err.message);
+  }
+});
+
+document.getElementById("random-btn").addEventListener("click", async () => {
+  try {
+    const res = await apiFetch("/api/play-random", {
+      method: "POST",
+      body: JSON.stringify({ count: 10 }),
+    });
+    setActionStatus(`Loaded ${res.count} random songs.`);
+    await refreshStatus();
+  } catch (err) {
+    setActionStatus(err.message);
+  }
+});
+
+document.getElementById("starred-btn").addEventListener("click", async () => {
+  try {
+    const res = await apiFetch("/api/play-starred", {
+      method: "POST",
+      body: JSON.stringify({ shuffle: true }),
+    });
+    setActionStatus(`Playing ${res.count} starred songs.`);
+    await refreshStatus();
+  } catch (err) {
+    setActionStatus(err.message);
+  }
+});
+
+document.getElementById("lyrics-btn").addEventListener("click", async () => {
+  if (!lyricsBox.classList.contains("hidden")) {
+    lyricsBox.classList.add("hidden");
+    return;
+  }
+  try {
+    const res = await apiFetch("/api/lyrics");
+    lyricsBox.textContent = res.lyrics || "No lyrics available for this track.";
+    lyricsBox.classList.remove("hidden");
+  } catch (err) {
+    setActionStatus(err.message);
+  }
+});
+
+document.getElementById("shuffle-queue-btn").addEventListener("click", async () => {
+  try {
+    const res = await apiFetch("/api/queue/shuffle", { method: "POST" });
+    setActionStatus(`Shuffled ${res.shuffled} upcoming track(s).`);
+    await refreshStatus();
+  } catch (err) {
+    setActionStatus(err.message);
+  }
+});
+
+document.getElementById("clear-queue-btn").addEventListener("click", async () => {
+  try {
+    const res = await apiFetch("/api/queue/clear", { method: "POST" });
+    setActionStatus(`Cleared ${res.cleared} upcoming track(s).`);
+    await refreshStatus();
+  } catch (err) {
+    setActionStatus(err.message);
+  }
+});
+
 volumeSlider.addEventListener("input", () => {
   volumeValue.textContent = volumeSlider.value;
 });
@@ -233,11 +381,14 @@ searchForm.addEventListener("submit", async (e) => {
     const label = document.createElement("span");
     label.textContent = `${song.title} — ${song.artist} (${formatTime(song.duration)})`;
 
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "btn btn-sm";
-    btn.textContent = "Play";
-    btn.addEventListener("click", async () => {
+    const actions = document.createElement("div");
+    actions.className = "btn-group";
+
+    const playBtn = document.createElement("button");
+    playBtn.type = "button";
+    playBtn.className = "btn btn-sm";
+    playBtn.textContent = "Play";
+    playBtn.addEventListener("click", async () => {
       await apiFetch("/api/play", {
         method: "POST",
         body: JSON.stringify({ song_id: song.id }),
@@ -245,8 +396,38 @@ searchForm.addEventListener("submit", async (e) => {
       await refreshStatus();
     });
 
+    const nextBtn = document.createElement("button");
+    nextBtn.type = "button";
+    nextBtn.className = "btn btn-secondary btn-sm";
+    nextBtn.textContent = "Next";
+    nextBtn.title = "Play right after current track";
+    nextBtn.addEventListener("click", async () => {
+      await apiFetch("/api/queue/add", {
+        method: "POST",
+        body: JSON.stringify({ song_id: song.id, play_next: true }),
+      });
+      setActionStatus(`Queued next: ${song.title}`);
+      await refreshStatus();
+    });
+
+    const queueBtn = document.createElement("button");
+    queueBtn.type = "button";
+    queueBtn.className = "btn btn-secondary btn-sm";
+    queueBtn.textContent = "+ Queue";
+    queueBtn.addEventListener("click", async () => {
+      await apiFetch("/api/queue/add", {
+        method: "POST",
+        body: JSON.stringify({ song_id: song.id, play_next: false }),
+      });
+      setActionStatus(`Added to queue: ${song.title}`);
+      await refreshStatus();
+    });
+
+    actions.appendChild(playBtn);
+    actions.appendChild(nextBtn);
+    actions.appendChild(queueBtn);
     li.appendChild(label);
-    li.appendChild(btn);
+    li.appendChild(actions);
     return li;
   });
   if (nodes.length === 0) {

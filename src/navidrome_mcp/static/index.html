@@ -38,7 +38,18 @@
           <button id="pause-btn" class="btn" type="button">Play / Pause</button>
           <button id="stop-btn" class="btn btn-secondary" type="button">Stop</button>
           <button id="next-btn" class="btn btn-secondary" type="button">Next</button>
+          <button id="repeat-btn" class="btn btn-secondary" type="button">Repeat: off</button>
         </div>
+
+        <div class="controls">
+          <button id="star-btn" class="btn btn-secondary btn-sm" type="button">Star Track</button>
+          <button id="similar-btn" class="btn btn-secondary btn-sm" type="button">Similar Radio</button>
+          <button id="random-btn" class="btn btn-secondary btn-sm" type="button">Random Mix</button>
+          <button id="starred-btn" class="btn btn-secondary btn-sm" type="button">Play Starred</button>
+          <button id="lyrics-btn" class="btn btn-secondary btn-sm" type="button">Lyrics</button>
+        </div>
+        <pre id="lyrics-box" class="lyrics-box hidden"></pre>
+        <p id="action-status" class="muted small hidden"></p>
 
         <div class="volume-row">
           <label for="volume-slider">Volume: <span id="volume-value">80</span>%</label>
@@ -65,7 +76,13 @@
         </section>
 
         <section class="card">
-          <h2>Queue</h2>
+          <div class="row-between">
+            <h2>Queue</h2>
+            <div class="btn-group">
+              <button id="shuffle-queue-btn" class="btn btn-secondary btn-sm" type="button">Shuffle</button>
+              <button id="clear-queue-btn" class="btn btn-secondary btn-sm" type="button">Clear</button>
+            </div>
+          </div>
           <ul id="queue-list" class="list"></ul>
         </section>
       </div>

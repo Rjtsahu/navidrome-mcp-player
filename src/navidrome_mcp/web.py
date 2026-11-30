@@ -43,6 +43,39 @@ class VolumeRequest(BaseModel):
     level: int
 
 
+class QueueAddRequest(BaseModel):
+    query: str = ""
+    song_id: str = ""
+    play_next: bool = False
+
+
+class QueueIndexRequest(BaseModel):
+    index: int
+
+
+class RepeatModeRequest(BaseModel):
+    mode: str
+
+
+class StarRequest(BaseModel):
+    song_id: str = ""
+    unstar: bool = False
+
+
+class SimilarPlayRequest(BaseModel):
+    song_id: str = ""
+    count: int = 10
+
+
+class RandomPlayRequest(BaseModel):
+    count: int = 10
+    genre: str = ""
+
+
+class StarredPlayRequest(BaseModel):
+    shuffle: bool = True
+
+
 def _token_matches(provided: str, expected: str) -> bool:
     return bool(provided and expected and hmac.compare_digest(provided, expected))
 
@@ -63,6 +96,11 @@ def create_app(
         password=cfg.navidrome_password,
     )
 
+    async def _on_track_start(track: Track) -> None:
+        if runtime_settings.auto_scrobble:
+            with contextlib.suppress(Exception):
+                await navidrome.scrobble(track.id, submission=False)
+
     async def _on_track_finish(track: Track) -> None:
         if runtime_settings.auto_scrobble:
             with contextlib.suppress(Exception):
@@ -72,6 +110,7 @@ def create_app(
         mpv_path=cfg.mpv_path,
         initial_volume=runtime_settings.default_volume,
         stream_url_builder=navidrome.build_stream_url,
+        on_track_start=_on_track_start,
         on_track_finish=_on_track_finish,
     )
 
@@ -203,6 +242,138 @@ def create_app(
     async def api_volume(payload: VolumeRequest):
         applied = await player.set_volume(payload.level)
         return {"volume": applied}
+
+    @app.post("/api/queue/add", dependencies=[Depends(require_auth)])
+    async def api_queue_add(payload: QueueAddRequest):
+        try:
+            if payload.song_id.strip():
+                tracks = [await navidrome.get_song(payload.song_id.strip())]
+            elif payload.query.strip():
+                res = await navidrome.search(query=payload.query.strip(), song_count=1, album_count=0, artist_count=0)
+                tracks = res.songs
+            else:
+                raise HTTPException(status_code=400, detail="Provide query or song_id")
+        except NavidromeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if not tracks:
+            raise HTTPException(status_code=404, detail="No matching songs found")
+        added = await player.enqueue_tracks(tracks, play_next=payload.play_next)
+        return {"queued": added, "play_next": payload.play_next}
+
+    @app.post("/api/queue/jump", dependencies=[Depends(require_auth)])
+    async def api_queue_jump(payload: QueueIndexRequest):
+        track = await player.jump_to(payload.index)
+        if not track:
+            raise HTTPException(status_code=404, detail="Queue index out of range")
+        return {"playing": track}
+
+    @app.post("/api/queue/remove", dependencies=[Depends(require_auth)])
+    async def api_queue_remove(payload: QueueIndexRequest):
+        removed = await player.remove_from_queue(payload.index)
+        if not removed:
+            raise HTTPException(status_code=404, detail="Queue index out of range")
+        return {"removed": removed}
+
+    @app.post("/api/queue/clear", dependencies=[Depends(require_auth)])
+    async def api_queue_clear():
+        cleared = await player.clear_upcoming()
+        return {"cleared": cleared}
+
+    @app.post("/api/queue/shuffle", dependencies=[Depends(require_auth)])
+    async def api_queue_shuffle():
+        shuffled = await player.shuffle_upcoming()
+        return {"shuffled": shuffled}
+
+    @app.post("/api/repeat", dependencies=[Depends(require_auth)])
+    async def api_repeat(payload: RepeatModeRequest):
+        try:
+            mode = await player.set_repeat_mode(payload.mode)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"repeat_mode": mode}
+
+    @app.post("/api/star", dependencies=[Depends(require_auth)])
+    async def api_star(payload: StarRequest):
+        target_id = payload.song_id.strip()
+        if not target_id:
+            status_obj = await player.get_status()
+            if not status_obj.current_track:
+                raise HTTPException(status_code=400, detail="No active track and no song_id provided")
+            target_id = status_obj.current_track.id
+        try:
+            if payload.unstar:
+                await navidrome.unstar_song(target_id)
+            else:
+                await navidrome.star_song(target_id)
+        except NavidromeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"song_id": target_id, "starred": not payload.unstar}
+
+    @app.post("/api/play-similar", dependencies=[Depends(require_auth)])
+    async def api_play_similar(payload: SimilarPlayRequest):
+        target_id = payload.song_id.strip()
+        if not target_id:
+            status_obj = await player.get_status()
+            if not status_obj.current_track:
+                raise HTTPException(status_code=400, detail="No active track and no song_id provided")
+            target_id = status_obj.current_track.id
+        try:
+            tracks = await navidrome.get_similar_songs(target_id, count=max(1, min(50, payload.count)))
+        except NavidromeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not tracks:
+            raise HTTPException(status_code=404, detail="No similar songs found")
+        started = await player.play_tracks(tracks)
+        return {"playing": started, "count": len(tracks)}
+
+    @app.post("/api/play-random", dependencies=[Depends(require_auth)])
+    async def api_play_random(payload: RandomPlayRequest):
+        try:
+            tracks = await navidrome.get_random_songs(size=max(1, min(50, payload.count)), genre=payload.genre)
+        except NavidromeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        if not tracks:
+            raise HTTPException(status_code=404, detail="No random songs found")
+        started = await player.play_tracks(tracks)
+        return {"playing": started, "count": len(tracks)}
+
+    @app.post("/api/play-starred", dependencies=[Depends(require_auth)])
+    async def api_play_starred(payload: StarredPlayRequest):
+        try:
+            tracks = await navidrome.get_starred_songs()
+        except NavidromeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        if not tracks:
+            raise HTTPException(status_code=404, detail="No starred songs found")
+        started = await player.play_tracks(tracks, shuffle=payload.shuffle)
+        return {"playing": started, "count": len(tracks)}
+
+    @app.get("/api/lyrics", dependencies=[Depends(require_auth)])
+    async def api_lyrics(song_id: str = ""):
+        target_id = song_id.strip()
+        artist = ""
+        title = ""
+        if not target_id:
+            status_obj = await player.get_status()
+            if not status_obj.current_track:
+                raise HTTPException(status_code=400, detail="No active track and no song_id provided")
+            target_id = status_obj.current_track.id
+            artist = status_obj.current_track.artist
+            title = status_obj.current_track.title
+        try:
+            lyrics = await navidrome.get_lyrics(artist=artist, title=title, song_id=target_id)
+        except NavidromeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"song_id": target_id, "lyrics": lyrics}
 
     @app.get("/api/playlists", dependencies=[Depends(require_auth)])
     async def api_playlists():

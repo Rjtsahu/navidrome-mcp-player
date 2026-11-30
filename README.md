@@ -25,7 +25,7 @@ flowchart LR
 
 ## Features
 
-- **MCP Streamable HTTP (`/mcp`)**: Exposes 11 ready-to-use tools for searching, playing songs/playlists, managing the queue, and controlling playback and volume.
+- **MCP Streamable HTTP (`/mcp`)**: Exposes 24 ready-to-use tools for searching, playing songs/albums/artists/playlists, queue management, repeat modes, AI DJ radio, starring, and lyrics.
 - **Lightweight Web UI (`/`)**: Clean, zero-build dark dashboard with Now Playing, queue view, search & play, playlists, volume slider, and runtime MCP settings.
 - **Cross-platform `mpv` JSON IPC**: Uses Unix domain sockets on Linux/macOS and named pipes on Windows — no external player daemon required.
 - **Direct Streaming & Auto-Scrobbling**: Streams `/rest/stream` directly from Navidrome without temporary files and optionally scrobbles finished tracks back to Navidrome.
@@ -111,6 +111,19 @@ All tools are exposed over Streamable HTTP at `/mcp`:
 | `list_playlists` | — | List all playlists visible to the configured Navidrome user |
 | `get_queue` | — | Return the current playback queue and active index |
 | `set_volume` | `level: int` | Set playback volume (`0`–`100`) |
+| `add_to_queue` | `query: str = ""`, `song_id: str = ""`, `play_next: bool = False` | Append a song to the queue or insert it right after the active track |
+| `remove_from_queue` | `index: int` | Remove a track from the queue by 0-based index |
+| `jump_to_track` | `index: int` | Jump directly to a 0-based index in the queue and play it |
+| `clear_upcoming_queue` | — | Remove all tracks after the currently playing track |
+| `shuffle_queue` | — | Shuffle all upcoming tracks in the queue |
+| `set_repeat_mode` | `mode: str` | Set repeat mode (`"off"`, `"one"`, or `"all"`) |
+| `play_album` | `name_or_id: str` | Play an album by ID or search query |
+| `play_artist_top_songs` | `artist_name: str`, `count: int = 10` | Play top songs for an artist |
+| `play_similar_songs` | `song_id: str = ""`, `count: int = 10` | Start a radio queue of similar songs (defaults to active track) |
+| `play_random_songs` | `count: int = 10`, `genre: str = ""` | Play random songs, optionally filtered by genre |
+| `star_song` | `song_id: str = ""`, `unstar: bool = False` | Star or unstar a song (defaults to active track) |
+| `play_starred_songs` | `shuffle: bool = True` | Play all starred (favorite) songs |
+| `get_lyrics` | `song_id: str = ""` | Fetch lyrics for a song (defaults to active track) |
 
 ---
 
@@ -126,6 +139,13 @@ The Web UI communicates with these JSON endpoints (protected by Bearer token or 
 - `POST /api/play-playlist` — Play a playlist by `{"playlist_id": "...", "shuffle": false}`
 - `POST /api/pause`, `POST /api/stop`, `POST /api/next`, `POST /api/prev` — Transport controls
 - `POST /api/volume` — Set volume (`{"level": 80}`)
+- `POST /api/queue/add` — Add to queue or play next (`{"query"|"song_id", "play_next": false}`)
+- `POST /api/queue/jump`, `POST /api/queue/remove` — Jump to or remove a 0-based queue index (`{"index": 0}`)
+- `POST /api/queue/clear`, `POST /api/queue/shuffle` — Clear or shuffle upcoming tracks
+- `POST /api/repeat` — Set repeat mode (`{"mode": "off"|"one"|"all"}`)
+- `POST /api/star` — Star/unstar a song (`{"song_id": "", "unstar": false}`)
+- `POST /api/play-similar`, `POST /api/play-random`, `POST /api/play-starred` — Radio, random mix, and favorites playback
+- `GET /api/lyrics` — Fetch lyrics (`?song_id=...`, defaults to active track)
 - `GET /api/playlists` — List playlists
 - `GET /api/search?q=...` — Search songs
 - `GET /api/settings`, `POST /api/settings` — Read or update runtime MCP settings

@@ -76,3 +76,59 @@ async def test_player_queue_and_controls(monkeypatch: pytest.MonkeyPatch) -> Non
     status_after = await player.get_status()
     assert status_after.state == "stopped"
     assert status_after.queue == []
+
+
+@pytest.mark.asyncio
+async def test_player_queue_management_and_repeat(monkeypatch: pytest.MonkeyPatch) -> None:
+    player = MpvPlayer(
+        mpv_path="mpv",
+        stream_url_builder=lambda song_id: f"https://music.local/rest/stream?id={song_id}",
+    )
+    player._process = FakeProcess()  # type: ignore[assignment]
+
+    async def fake_ensure_running() -> None:
+        return None
+
+    async def fake_send_ipc(_cmd: list):
+        return None
+
+    monkeypatch.setattr(player, "ensure_running", fake_ensure_running)
+    monkeypatch.setattr(player, "_send_ipc", fake_send_ipc)
+
+    t1 = Track(id="1", title="One")
+    t2 = Track(id="2", title="Two")
+    t3 = Track(id="3", title="Three")
+    t4 = Track(id="4", title="Four")
+
+    await player.play_tracks([t1])
+    await player.enqueue_tracks([t3])
+    await player.enqueue_tracks([t2], play_next=True)
+
+    status = await player.get_status()
+    assert [t.id for t in status.queue] == ["1", "2", "3"]
+
+    jumped = await player.jump_to(2)
+    assert jumped is not None and jumped.id == "3"
+
+    removed = await player.remove_from_queue(0)
+    assert removed is not None and removed.id == "1"
+    status = await player.get_status()
+    assert status.queue_index == 1  # shifted left after removing index 0
+
+    await player.enqueue_tracks([t4])
+    assert await player.shuffle_upcoming() == 1
+    assert await player.clear_upcoming() == 1
+    assert len((await player.get_status()).queue) == 2
+
+    # Repeat one replays current track on auto_advance
+    assert await player.set_repeat_mode("one") == "one"
+    replayed = await player.next_track(auto_advance=True)
+    assert replayed is not None and replayed.id == "3"
+
+    # Repeat all wraps back to index 0 at the end of the queue
+    assert await player.set_repeat_mode("all") == "all"
+    wrapped = await player.next_track(auto_advance=True)
+    assert wrapped is not None and wrapped.id == "2"
+
+    with pytest.raises(ValueError):
+        await player.set_repeat_mode("invalid")

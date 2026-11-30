@@ -6,7 +6,7 @@ import pytest
 
 from navidrome_mcp.config import RuntimeSettings
 from navidrome_mcp.mcp_server import AppContext, create_mcp_server
-from navidrome_mcp.navidrome import NavidromeClient, NavidromeError, Playlist, SearchResults, Track
+from navidrome_mcp.navidrome import NavidromeClient, NavidromeError, Playlist, SearchResults, Track, _validate_id
 from navidrome_mcp.player import MpvPlayer, PlayerStatus
 
 
@@ -36,6 +36,28 @@ class StubNavidrome(NavidromeClient):
             return [Track(id="s2", title="Khudi", artist="The Local Train", duration=240)]
         return []
 
+    async def get_song(self, song_id: str) -> Track:
+        safe_id = _validate_id(song_id, "song_id")
+        return Track(id=safe_id, title="Song " + safe_id, artist="Artist", duration=180)
+
+    async def get_album_tracks(self, album_id: str) -> tuple[str, list[Track]]:
+        return "TVF Aspirants", [Track(id="s1", title="Dhaaga", artist="Niladri Kumar", duration=252)]
+
+    async def get_similar_songs(self, song_id: str, count: int = 10) -> list[Track]:
+        return [Track(id="s3", title="Similar Track", artist="Artist", duration=200)]
+
+    async def get_random_songs(self, size: int = 10, genre: str = "") -> list[Track]:
+        return [Track(id="s4", title="Random Track", artist="Artist", duration=210)]
+
+    async def star_song(self, song_id: str) -> None:
+        return None
+
+    async def get_starred_songs(self) -> list[Track]:
+        return [Track(id="s1", title="Dhaaga", artist="Niladri Kumar", duration=252)]
+
+    async def get_lyrics(self, artist: str = "", title: str = "", song_id: str = "") -> str:
+        return "Sample lyrics line"
+
 
 class StubPlayer(MpvPlayer):
     def __init__(self) -> None:
@@ -45,7 +67,13 @@ class StubPlayer(MpvPlayer):
     async def play_tracks(self, tracks: list[Track], shuffle: bool = False) -> Track | None:
         if not tracks:
             return None
-        self._status = PlayerStatus(state="playing", current_track=tracks[0], queue=tracks, queue_index=0, volume=80)
+        self._status = PlayerStatus(state="playing", current_track=tracks[0], queue=list(tracks), queue_index=0, volume=80)
+        return tracks[0]
+
+    async def enqueue_tracks(self, tracks: list[Track], play_next: bool = False) -> Track | None:
+        if not tracks:
+            return None
+        self._status.queue.extend(tracks)
         return tracks[0]
 
     async def get_status(self) -> PlayerStatus:
@@ -99,3 +127,17 @@ async def test_mcp_play_song_and_playlist() -> None:
     pl_msg = await tools["play_playlist"](name_or_id="chill")
     assert "Playing playlist 'Chill'" in pl_msg
     assert "Khudi" in pl_msg
+
+
+@pytest.mark.asyncio
+async def test_mcp_queue_and_discovery_tools() -> None:
+    tools = _build_tools()
+
+    assert "Added to queue" in await tools["add_to_queue"](song_id="s9")
+    assert "Repeat mode set to 'all'" in await tools["set_repeat_mode"](mode="all")
+    assert "Playing album 'TVF Aspirants'" in await tools["play_album"](name_or_id="TVF Aspirants")
+    assert "Playing 1 similar songs" in await tools["play_similar_songs"]()
+    assert "Playing 1 random songs" in await tools["play_random_songs"]()
+    assert "Starred song" in await tools["star_song"]()
+    assert "Playing 1 starred songs" in await tools["play_starred_songs"]()
+    assert await tools["get_lyrics"]() == "Sample lyrics line"

@@ -172,6 +172,63 @@ class NavidromeClient:
         data = await self._get("getSong", {"id": safe_id})
         return _parse_track(data.get("song", {}))
 
+    async def get_album_tracks(self, album_id: str) -> tuple[str, list[Track]]:
+        """Fetch album title and all tracks belonging to an album."""
+        safe_id = _validate_id(album_id, "album_id")
+        data = await self._get("getAlbum", {"id": safe_id})
+        album = data.get("album", {})
+        name = str(album.get("name") or album.get("title") or "Untitled Album")
+        songs = [_parse_track(s) for s in album.get("song", [])]
+        return name, songs
+
+    async def get_artist_top_tracks(self, artist_name: str, count: int = 10) -> list[Track]:
+        """Fetch top songs for an artist by name."""
+        data = await self._get("getTopSongs", {"artist": artist_name, "count": count})
+        return [_parse_track(s) for s in data.get("topSongs", {}).get("song", [])]
+
+    async def get_similar_songs(self, song_id: str, count: int = 10) -> list[Track]:
+        """Fetch songs similar to the given song ID."""
+        safe_id = _validate_id(song_id, "song_id")
+        data = await self._get("getSimilarSongs2", {"id": safe_id, "count": count})
+        return [_parse_track(s) for s in data.get("similarSongs2", {}).get("song", [])]
+
+    async def get_random_songs(self, size: int = 10, genre: str = "") -> list[Track]:
+        """Fetch random songs, optionally filtered by genre."""
+        params: dict[str, Any] = {"size": size}
+        if genre.strip():
+            params["genre"] = genre.strip()
+        data = await self._get("getRandomSongs", params)
+        return [_parse_track(s) for s in data.get("randomSongs", {}).get("song", [])]
+
+    async def star_song(self, song_id: str) -> None:
+        """Star (favorite) a song in Navidrome."""
+        safe_id = _validate_id(song_id, "song_id")
+        await self._get("star", {"id": safe_id})
+
+    async def unstar_song(self, song_id: str) -> None:
+        """Remove star (favorite) from a song in Navidrome."""
+        safe_id = _validate_id(song_id, "song_id")
+        await self._get("unstar", {"id": safe_id})
+
+    async def get_starred_songs(self) -> list[Track]:
+        """Fetch all starred (favorite) songs."""
+        data = await self._get("getStarred2")
+        return [_parse_track(s) for s in data.get("starred2", {}).get("song", [])]
+
+    async def get_lyrics(self, artist: str = "", title: str = "", song_id: str = "") -> str:
+        """Fetch lyrics by artist/title or song ID."""
+        if song_id and (not artist or not title):
+            track = await self.get_song(song_id)
+            artist = artist or track.artist
+            title = title or track.title
+        params: dict[str, str] = {}
+        if artist:
+            params["artist"] = artist
+        if title:
+            params["title"] = title
+        data = await self._get("getLyrics", params)
+        return str(data.get("lyrics", {}).get("value") or "").strip()
+
     async def scrobble(self, song_id: str, submission: bool = True) -> None:
         """Report track playback to Navidrome for play counts / Last.fm scrobbling."""
         safe_id = _validate_id(song_id, "song_id")

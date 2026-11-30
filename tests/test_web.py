@@ -20,6 +20,21 @@ class StubNavidrome(NavidromeClient):
     async def get_playlists(self) -> list[Playlist]:
         return [Playlist(id="p1", name="Favorites", song_count=10, duration=2000)]
 
+    async def get_similar_songs(self, song_id: str, count: int = 10) -> list[Track]:
+        return [Track(id="t2", title="Khudi", artist="The Local Train", duration=240)]
+
+    async def get_random_songs(self, size: int = 10, genre: str = "") -> list[Track]:
+        return [Track(id="t3", title="Aaftaab", artist="The Local Train", duration=230)]
+
+    async def star_song(self, song_id: str) -> None:
+        return None
+
+    async def get_starred_songs(self) -> list[Track]:
+        return [Track(id="t1", title="Dhaaga", artist="Niladri Kumar", duration=252)]
+
+    async def get_lyrics(self, artist: str = "", title: str = "", song_id: str = "") -> str:
+        return "Sample lyrics"
+
     async def close(self) -> None:
         return None
 
@@ -83,3 +98,32 @@ def test_auth_and_security_headers() -> None:
         assert upd.status_code == 200
         assert upd.json()["default_volume"] == 65
         assert upd.json()["auto_scrobble"] is False
+
+        # Queue management & discovery endpoints
+        queued = client.post("/api/queue/add", json={"query": "Dhaaga", "play_next": True})
+        assert queued.status_code == 200
+        assert queued.json()["play_next"] is True
+
+        rep = client.post("/api/repeat", json={"mode": "all"})
+        assert rep.status_code == 200
+        assert rep.json()["repeat_mode"] == "all"
+
+        star = client.post("/api/star", json={})
+        assert star.status_code == 200
+        assert star.json()["starred"] is True
+
+        sim = client.post("/api/play-similar", json={"count": 5})
+        assert sim.status_code == 200
+        assert sim.json()["playing"]["title"] == "Khudi"
+
+        rnd = client.post("/api/play-random", json={"count": 5})
+        assert rnd.status_code == 200
+        assert rnd.json()["playing"]["title"] == "Aaftaab"
+
+        st = client.post("/api/play-starred", json={"shuffle": True})
+        assert st.status_code == 200
+        assert st.json()["playing"]["title"] == "Dhaaga"
+
+        lyr = client.get("/api/lyrics")
+        assert lyr.status_code == 200
+        assert lyr.json()["lyrics"] == "Sample lyrics"

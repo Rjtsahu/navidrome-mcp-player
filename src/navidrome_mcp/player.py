@@ -32,6 +32,7 @@ class PlayerStatus(BaseModel):
     position_sec: float = 0.0
     duration_sec: float = 0.0
     volume: int = 80
+    repeat_mode: str = "off"  # "off" | "one" | "all"
 
 
 def default_ipc_path() -> str:
@@ -50,11 +51,13 @@ class MpvPlayer:
         mpv_path: str = "mpv",
         initial_volume: int = 80,
         stream_url_builder: Callable[[str], str] | None = None,
+        on_track_start: Callable[[Track], Awaitable[None]] | None = None,
         on_track_finish: Callable[[Track], Awaitable[None]] | None = None,
     ) -> None:
         self._mpv_path = mpv_path
         self._volume = max(0, min(100, initial_volume))
         self._stream_url_builder = stream_url_builder
+        self._on_track_start = on_track_start
         self._on_track_finish = on_track_finish
 
         self._ipc_path = default_ipc_path()
@@ -66,6 +69,7 @@ class MpvPlayer:
         self._queue_index: int = -1
         self._state: str = "stopped"
         self._manual_stop: bool = False
+        self._repeat_mode: str = "off"
 
     @property
     def ipc_path(self) -> str:
@@ -176,6 +180,9 @@ class MpvPlayer:
         await self._send_ipc(["loadfile", stream_url, "replace"])
         await self._send_ipc(["set_property", "pause", False])
         self._state = "playing"
+        if self._on_track_start:
+            with contextlib.suppress(Exception):
+                await self._on_track_start(track)
         return track
 
     async def play_tracks(self, tracks: list[Track], shuffle: bool = False) -> Track | None:
@@ -190,6 +197,90 @@ class MpvPlayer:
             self._queue_index = 0
             return await self._play_current_index()
 
+    async def enqueue_tracks(self, tracks: list[Track], play_next: bool = False) -> Track | None:
+        """Append tracks to the queue or insert them right after the current track."""
+        if not tracks:
+            return None
+        async with self._lock:
+            if not self._queue or self._state == "stopped" or self._queue_index < 0:
+                self._queue = list(tracks)
+                self._queue_index = 0
+                return await self._play_current_index()
+            if play_next:
+                insert_at = self._queue_index + 1
+                self._queue[insert_at:insert_at] = list(tracks)
+            else:
+                self._queue.extend(tracks)
+            return tracks[0]
+
+    async def jump_to(self, index: int) -> Track | None:
+        """Jump directly to a 0-based index in the current queue and play it."""
+        async with self._lock:
+            if not (0 <= index < len(self._queue)):
+                return None
+            self._queue_index = index
+            return await self._play_current_index()
+
+    async def remove_from_queue(self, index: int) -> Track | None:
+        """Remove a track at the given 0-based queue index."""
+        async with self._lock:
+            if not (0 <= index < len(self._queue)):
+                return None
+            removed = self._queue.pop(index)
+            if not self._queue:
+                await self._stop_playback_locked()
+                self._queue_index = -1
+                return removed
+            if index < self._queue_index:
+                self._queue_index -= 1
+            elif index == self._queue_index:
+                if self._queue_index >= len(self._queue):
+                    if self._repeat_mode == "all":
+                        self._queue_index = 0
+                        await self._play_current_index()
+                    else:
+                        await self._stop_playback_locked()
+                        self._queue_index = -1
+                else:
+                    await self._play_current_index()
+            return removed
+
+    async def clear_upcoming(self) -> int:
+        """Remove all tracks after the currently playing track."""
+        async with self._lock:
+            if not (0 <= self._queue_index < len(self._queue)):
+                return 0
+            removed_count = len(self._queue) - (self._queue_index + 1)
+            self._queue = self._queue[: self._queue_index + 1]
+            return max(0, removed_count)
+
+    async def shuffle_upcoming(self) -> int:
+        """Shuffle all tracks after the currently playing track."""
+        async with self._lock:
+            start = self._queue_index + 1
+            if start >= len(self._queue):
+                return 0
+            tail = self._queue[start:]
+            random.shuffle(tail)
+            self._queue[start:] = tail
+            return len(tail)
+
+    async def set_repeat_mode(self, mode: str) -> str:
+        """Set repeat mode: 'off', 'one', or 'all'."""
+        normalized = mode.strip().lower()
+        if normalized not in ("off", "one", "all"):
+            raise ValueError("Repeat mode must be 'off', 'one', or 'all'")
+        async with self._lock:
+            self._repeat_mode = normalized
+            return self._repeat_mode
+
+    async def _stop_playback_locked(self) -> None:
+        self._manual_stop = True
+        if self._process is not None and self._process.returncode is None:
+            with contextlib.suppress(Exception):
+                await self._send_ipc(["stop"])
+        self._state = "stopped"
+
     async def pause_resume(self) -> str:
         """Toggle pause/resume on the active track and return the new state."""
         async with self._lock:
@@ -203,25 +294,22 @@ class MpvPlayer:
     async def stop(self) -> None:
         """Stop playback and reset queue position."""
         async with self._lock:
-            self._manual_stop = True
-            if self._process is not None and self._process.returncode is None:
-                with contextlib.suppress(Exception):
-                    await self._send_ipc(["stop"])
-            self._state = "stopped"
+            await self._stop_playback_locked()
             self._queue = []
             self._queue_index = -1
 
-    async def next_track(self) -> Track | None:
-        """Advance to the next track in the queue, or stop at the end."""
+    async def next_track(self, *, auto_advance: bool = False) -> Track | None:
+        """Advance to the next track in the queue, respecting repeat mode."""
         async with self._lock:
+            if auto_advance and self._repeat_mode == "one" and 0 <= self._queue_index < len(self._queue):
+                return await self._play_current_index()
             if self._queue_index + 1 < len(self._queue):
                 self._queue_index += 1
                 return await self._play_current_index()
-            self._manual_stop = True
-            if self._process is not None and self._process.returncode is None:
-                with contextlib.suppress(Exception):
-                    await self._send_ipc(["stop"])
-            self._state = "stopped"
+            if self._repeat_mode == "all" and self._queue:
+                self._queue_index = 0
+                return await self._play_current_index()
+            await self._stop_playback_locked()
             return None
 
     async def previous_track(self) -> Track | None:
@@ -268,6 +356,7 @@ class MpvPlayer:
             position_sec=round(pos, 1),
             duration_sec=round(dur, 1),
             volume=self._volume,
+            repeat_mode=self._repeat_mode,
         )
 
     async def _watch_playback(self) -> None:
@@ -292,7 +381,7 @@ class MpvPlayer:
                 if finished_track and self._on_track_finish:
                     with contextlib.suppress(Exception):
                         await self._on_track_finish(finished_track)
-                await self.next_track()
+                await self.next_track(auto_advance=True)
 
     async def shutdown(self) -> None:
         """Terminate mpv subprocess and cleanup IPC socket."""
