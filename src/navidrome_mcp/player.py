@@ -18,6 +18,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from .navidrome import Track
+from .youtube import resolve_yt_dlp_path
 
 logger = logging.getLogger(__name__)
 
@@ -163,6 +164,11 @@ class MpvPlayer:
             f"--input-ipc-server={self._ipc_path}",
             f"--volume={self._volume}",
         ]
+        yt_dlp = resolve_yt_dlp_path()
+        if yt_dlp:
+            args.append(f"--script-opts=ytdl_hook-ytdl_path={yt_dlp}")
+        if shutil.which("node"):
+            args.append("--ytdl-raw-options=js-runtimes=node")
         self._process = await asyncio.create_subprocess_exec(
             *args,
             stdout=asyncio.subprocess.DEVNULL,
@@ -230,11 +236,14 @@ class MpvPlayer:
             self._state = "stopped"
             self._save_state(0.0)
             return None
-        if self._stream_url_builder is None:
-            raise RuntimeError("stream_url_builder is not configured")
 
         track = self._queue[self._queue_index]
-        stream_url = self._stream_url_builder(track.id)
+        if track.source_url:
+            stream_url = track.source_url
+        else:
+            if self._stream_url_builder is None:
+                raise RuntimeError("stream_url_builder is not configured")
+            stream_url = self._stream_url_builder(track.id)
 
         await self.ensure_running()
         self._manual_stop = False

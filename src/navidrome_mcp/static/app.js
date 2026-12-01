@@ -369,10 +369,29 @@ volumeSlider.addEventListener("change", async () => {
   }
 });
 
+function isYouTubeUrl(value) {
+  return /^https?:\/\/(www\.|m\.|music\.)?(youtube\.com|youtu\.be)\//i.test(value.trim());
+}
+
 searchForm.addEventListener("submit", async (e) => {
   e.preventDefault();
   const q = searchInput.value.trim();
   if (!q) return;
+  if (isYouTubeUrl(q)) {
+    try {
+      setActionStatus("Loading YouTube audio...");
+      const res = await apiFetch("/api/play-youtube", {
+        method: "POST",
+        body: JSON.stringify({ url: q }),
+      });
+      setActionStatus(`Playing from YouTube: ${res.playing?.title || q}`);
+      searchInput.value = "";
+      await refreshStatus();
+    } catch (err) {
+      setActionStatus(err.message);
+    }
+    return;
+  }
   const data = await apiFetch(`/api/search?q=${encodeURIComponent(q)}`);
   const nodes = (data.songs || []).map((song) => {
     const li = document.createElement("li");

@@ -141,3 +141,25 @@ async def test_mcp_queue_and_discovery_tools() -> None:
     assert "Starred song" in await tools["star_song"]()
     assert "Playing 1 starred songs" in await tools["play_starred_songs"]()
     assert await tools["get_lyrics"]() == "Sample lyrics line"
+
+
+@pytest.mark.asyncio
+async def test_mcp_play_youtube(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_fetch(url: str) -> Track:
+        return Track(
+            id="yt:t5OKlU0icRs",
+            title="Live YT Song",
+            artist="YT Artist",
+            duration=190,
+            source="youtube",
+            source_url=url,
+        )
+
+    monkeypatch.setattr("navidrome_mcp.mcp_server.fetch_youtube_track", fake_fetch)
+    tools = _build_tools()
+
+    msg = await tools["play_youtube"](url="https://www.youtube.com/watch?v=t5OKlU0icRs")
+    assert "Now playing from YouTube: Live YT Song" in msg
+
+    auto_msg = await tools["play_song"](query="https://youtu.be/t5OKlU0icRs")
+    assert "Now playing: Live YT Song" in auto_msg

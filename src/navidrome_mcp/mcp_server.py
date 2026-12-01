@@ -9,6 +9,7 @@ from mcp.server.mcpserver import MCPServer
 from .config import RuntimeSettings
 from .navidrome import NavidromeClient, NavidromeError
 from .player import MpvPlayer
+from .youtube import fetch_youtube_track, is_youtube_url
 
 
 @dataclass
@@ -48,13 +49,15 @@ def create_mcp_server(ctx: AppContext) -> MCPServer:
 
     @mcp.tool()
     async def play_song(query: str = "", song_id: str = "") -> str:
-        """Play a song by Navidrome song_id or by searching for a query (e.g. 'Dhaaga')."""
+        """Play a song by Navidrome song_id, search query (e.g. 'Dhaaga'), or YouTube URL."""
         clean_id = song_id.strip()
         clean_query = query.strip()
         try:
             if clean_id:
                 track = await ctx.navidrome.get_song(clean_id)
                 tracks = [track]
+            elif clean_query and is_youtube_url(clean_query):
+                tracks = [await fetch_youtube_track(clean_query)]
             elif clean_query:
                 limit = ctx.runtime_settings.search_limit if ctx.runtime_settings.queue_search_matches else 1
                 results = await ctx.navidrome.search(
@@ -68,7 +71,7 @@ def create_mcp_server(ctx: AppContext) -> MCPServer:
                     return f"No songs found matching '{clean_query}'."
             else:
                 return "Provide either 'query' or 'song_id'."
-        except (NavidromeError, ValueError) as exc:
+        except (NavidromeError, ValueError, RuntimeError) as exc:
             return f"Unable to play song: {exc}"
 
         started = await ctx.player.play_tracks(tracks)
@@ -177,12 +180,14 @@ def create_mcp_server(ctx: AppContext) -> MCPServer:
 
     @mcp.tool()
     async def add_to_queue(query: str = "", song_id: str = "", play_next: bool = False) -> str:
-        """Add a song (by song_id or search query) to the end of the queue or right after the current track."""
+        """Add a song (by song_id, search query, or YouTube URL) to the queue or play next."""
         clean_id = song_id.strip()
         clean_query = query.strip()
         try:
             if clean_id:
                 tracks = [await ctx.navidrome.get_song(clean_id)]
+            elif clean_query and is_youtube_url(clean_query):
+                tracks = [await fetch_youtube_track(clean_query)]
             elif clean_query:
                 res = await ctx.navidrome.search(query=clean_query, song_count=1, album_count=0, artist_count=0)
                 tracks = res.songs
@@ -190,7 +195,7 @@ def create_mcp_server(ctx: AppContext) -> MCPServer:
                     return f"No songs found matching '{clean_query}'."
             else:
                 return "Provide either 'query' or 'song_id'."
-        except (NavidromeError, ValueError) as exc:
+        except (NavidromeError, ValueError, RuntimeError) as exc:
             return f"Unable to queue song: {exc}"
 
         added = await ctx.player.enqueue_tracks(tracks, play_next=play_next)
@@ -360,5 +365,25 @@ def create_mcp_server(ctx: AppContext) -> MCPServer:
         except (NavidromeError, ValueError) as exc:
             return f"Unable to fetch lyrics: {exc}"
         return lyrics or "No lyrics available for this track."
+
+    @mcp.tool()
+    async def play_youtube(url: str, queue: bool = False, play_next: bool = False) -> str:
+        """Stream audio live from a YouTube URL via mpv (or queue it)."""
+        try:
+            track = await fetch_youtube_track(url)
+        except (ValueError, RuntimeError) as exc:
+            return f"Unable to load YouTube URL: {exc}"
+
+        if queue or play_next:
+            added = await ctx.player.enqueue_tracks([track], play_next=play_next)
+            if not added:
+                return "Failed to queue YouTube track."
+            where = "next in queue" if play_next else "to queue"
+            return f"Added {where}: {added.title} — {added.artist}"
+
+        started = await ctx.player.play_tracks([track])
+        if not started:
+            return "Failed to start YouTube playback."
+        return f"Now playing from YouTube: {started.title} — {started.artist}"
 
     return mcp

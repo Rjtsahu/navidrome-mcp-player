@@ -127,3 +127,6 @@ def test_auth_and_security_headers() -> None:
         lyr = client.get("/api/lyrics")
         assert lyr.status_code == 200
         assert lyr.json()["lyrics"] == "Sample lyrics"
+
+        bad_yt = client.post("/api/play-youtube", json={"url": "https://evil.example.com/video"})
+        assert bad_yt.status_code == 400

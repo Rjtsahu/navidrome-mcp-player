@@ -125,6 +125,7 @@ All tools are exposed over Streamable HTTP at `/mcp`:
 | `star_song` | `song_id: str = ""`, `unstar: bool = False` | Star or unstar a song (defaults to active track) |
 | `play_starred_songs` | `shuffle: bool = True` | Play all starred (favorite) songs |
 | `get_lyrics` | `song_id: str = ""` | Fetch lyrics for a song (defaults to active track) |
+| `play_youtube` | `url: str`, `queue: bool = False`, `play_next: bool = False` | Stream audio live from a YouTube URL via `mpv` + `yt-dlp` |
 
 ---
 
@@ -146,6 +147,7 @@ The Web UI communicates with these JSON endpoints (protected by Bearer token or 
 - `POST /api/repeat` — Set repeat mode (`{"mode": "off"|"one"|"all"}`)
 - `POST /api/star` — Star/unstar a song (`{"song_id": "", "unstar": false}`)
 - `POST /api/play-similar`, `POST /api/play-random`, `POST /api/play-starred` — Radio, random mix, and favorites playback
+- `POST /api/play-youtube` — Stream or queue audio live from a YouTube URL (`{"url": "...", "queue": false, "play_next": false}`)
 - `GET /api/lyrics` — Fetch lyrics (`?song_id=...`, defaults to active track)
 - `GET /api/playlists` — List playlists
 - `GET /api/search?q=...` — Search songs

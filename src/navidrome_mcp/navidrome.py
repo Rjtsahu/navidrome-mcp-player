@@ -26,6 +26,8 @@ class Track(BaseModel):
     artist: str = "Unknown Artist"
     album: str = "Unknown Album"
     duration: int = 0
+    source: str = "navidrome"  # "navidrome" | "youtube"
+    source_url: str | None = None
 
 
 class Playlist(BaseModel):

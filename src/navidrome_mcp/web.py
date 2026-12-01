@@ -18,6 +18,7 @@ from .config import RuntimeSettings, RuntimeSettingsUpdate, Settings
 from .mcp_server import AppContext, create_mcp_server
 from .navidrome import NavidromeClient, NavidromeError, Track
 from .player import MpvPlayer
+from .youtube import fetch_youtube_track, is_youtube_url
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +77,12 @@ class StarredPlayRequest(BaseModel):
     shuffle: bool = True
 
 
+class YouTubePlayRequest(BaseModel):
+    url: str
+    queue: bool = False
+    play_next: bool = False
+
+
 def _token_matches(provided: str, expected: str) -> bool:
     return bool(provided and expected and hmac.compare_digest(provided, expected))
 
@@ -97,12 +104,12 @@ def create_app(
     )
 
     async def _on_track_start(track: Track) -> None:
-        if runtime_settings.auto_scrobble:
+        if runtime_settings.auto_scrobble and track.source == "navidrome":
             with contextlib.suppress(Exception):
                 await navidrome.scrobble(track.id, submission=False)
 
     async def _on_track_finish(track: Track) -> None:
-        if runtime_settings.auto_scrobble:
+        if runtime_settings.auto_scrobble and track.source == "navidrome":
             with contextlib.suppress(Exception):
                 await navidrome.scrobble(track.id, submission=True)
 
@@ -189,6 +196,8 @@ def create_app(
         try:
             if payload.song_id.strip():
                 tracks = [await navidrome.get_song(payload.song_id.strip())]
+            elif payload.query.strip() and is_youtube_url(payload.query):
+                tracks = [await fetch_youtube_track(payload.query)]
             elif payload.query.strip():
                 limit = runtime_settings.search_limit if runtime_settings.queue_search_matches else 1
                 res = await navidrome.search(query=payload.query.strip(), song_count=limit, album_count=0, artist_count=0)
@@ -197,7 +206,7 @@ def create_app(
                 raise HTTPException(status_code=400, detail="Provide query or song_id")
         except NavidromeError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
-        except ValueError as exc:
+        except (ValueError, RuntimeError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         if not tracks:
@@ -249,6 +258,8 @@ def create_app(
         try:
             if payload.song_id.strip():
                 tracks = [await navidrome.get_song(payload.song_id.strip())]
+            elif payload.query.strip() and is_youtube_url(payload.query):
+                tracks = [await fetch_youtube_track(payload.query)]
             elif payload.query.strip():
                 res = await navidrome.search(query=payload.query.strip(), song_count=1, album_count=0, artist_count=0)
                 tracks = res.songs
@@ -256,7 +267,7 @@ def create_app(
                 raise HTTPException(status_code=400, detail="Provide query or song_id")
         except NavidromeError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
-        except ValueError as exc:
+        except (ValueError, RuntimeError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         if not tracks:
@@ -355,6 +366,18 @@ def create_app(
             raise HTTPException(status_code=404, detail="No starred songs found")
         started = await player.play_tracks(tracks, shuffle=payload.shuffle)
         return {"playing": started, "count": len(tracks)}
+
+    @app.post("/api/play-youtube", dependencies=[Depends(require_auth)])
+    async def api_play_youtube(payload: YouTubePlayRequest):
+        try:
+            track = await fetch_youtube_track(payload.url)
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if payload.queue or payload.play_next:
+            added = await player.enqueue_tracks([track], play_next=payload.play_next)
+            return {"queued": added, "play_next": payload.play_next}
+        started = await player.play_tracks([track])
+        return {"playing": started}
 
     @app.get("/api/lyrics", dependencies=[Depends(require_auth)])
     async def api_lyrics(song_id: str = ""):
